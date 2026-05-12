@@ -1,0 +1,325 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>屏幕录制工具</title>
+<style>
+*{margin:0;padding:0;box-sizing:border-box}
+body{background:#0d1117;color:#fff;font-family:'Segoe UI',Arial,sans-serif;min-height:100vh;display:flex;flex-direction:column;align-items:center;padding:20px}
+h1{font-size:28px;margin:20px 0 6px;color:#f80}
+.sub{color:#888;font-size:14px;margin-bottom:24px}
+.controls{display:flex;gap:12px;margin-bottom:20px;flex-wrap:wrap;justify-content:center}
+.btn{padding:12px 28px;font-size:16px;border:none;border-radius:10px;cursor:pointer;font-weight:bold;transition:all .2s;display:flex;align-items:center;gap:8px}
+.btn:hover{transform:scale(1.05)}
+.btn:disabled{opacity:.4;cursor:not-allowed;transform:none}
+.btn-record{background:#f44;color:#fff}
+.btn-record.recording{background:#c00;animation:pulse 1s infinite}
+.btn-stop{background:#555;color:#fff}
+.btn-pause{background:#fa0;color:#fff}
+.btn-download{background:#0a0;color:#fff}
+.btn-screenshot{background:#08f;color:#fff}
+@keyframes pulse{0%,100%{box-shadow:0 0 0 0 rgba(255,0,0,.4)}50%{box-shadow:0 0 0 12px rgba(255,0,0,0)}}
+.preview-area{width:90%;max-width:900px;background:#000;border-radius:12px;overflow:hidden;border:2px solid #333;position:relative;min-height:200px;display:flex;align-items:center;justify-content:center}
+.preview-area video{width:100%;display:block}
+.preview-area .placeholder{color:#555;font-size:18px;padding:80px 0}
+.timer{font-size:48px;font-weight:bold;color:#f44;font-family:monospace;margin:16px 0;min-height:60px}
+.timer.active{color:#f00}
+.status{font-size:14px;color:#888;margin-bottom:10px;min-height:20px}
+.settings{display:flex;gap:16px;margin:12px 0;flex-wrap:wrap;justify-content:center;align-items:center}
+.settings label{color:#aaa;font-size:13px;display:flex;align-items:center;gap:6px}
+.settings select,.settings input[type=checkbox]{background:#222;color:#fff;border:1px solid #444;padding:4px 8px;border-radius:4px}
+.recordings{width:90%;max-width:900px;margin-top:20px}
+.recordings h3{color:#888;font-size:14px;margin-bottom:8px}
+.rec-item{display:flex;align-items:center;justify-content:space-between;background:#161b22;padding:10px 16px;border-radius:8px;margin:6px 0;border:1px solid #333}
+.rec-item .info{font-size:13px;color:#ccc}
+.rec-item .info span{color:#888;margin-left:8px}
+.rec-actions{display:flex;gap:8px}
+.rec-actions button{padding:6px 14px;font-size:12px;border:none;border-radius:6px;cursor:pointer;color:#fff}
+.rec-actions .play-btn{background:#08f}
+.rec-actions .dl-btn{background:#0a0}
+.rec-actions .del-btn{background:#f44}
+</style>
+</head>
+<body>
+
+<h1>🎬 屏幕录制工具</h1>
+<p class="sub">录制屏幕、窗口或标签页，可选录制系统声音和麦克风</p>
+
+<div class="settings">
+  <label>音频：
+    <select id="audioMode">
+      <option value="none">无声音</option>
+      <option value="system" selected>系统声音</option>
+      <option value="mic">麦克风</option>
+      <option value="both">系统+麦克风</option>
+    </select>
+  </label>
+  <label>画质：
+    <select id="quality">
+      <option value="high">高清</option>
+      <option value="medium" selected>标准</option>
+      <option value="low">流畅</option>
+    </select>
+  </label>
+  <label>格式：
+    <select id="format">
+      <option value="webm" selected>WebM</option>
+      <option value="mp4">MP4 (if supported)</option>
+    </select>
+  </label>
+  <label><input type="checkbox" id="showCursor" checked> 显示光标</label>
+</div>
+
+<div class="timer" id="timer"></div>
+<div class="status" id="status">点击"开始录制"选择录制区域</div>
+
+<div class="controls">
+  <button class="btn btn-record" id="btnRecord" onclick="startRecording()">🔴 开始录制</button>
+  <button class="btn btn-pause" id="btnPause" onclick="togglePause()" disabled>⏸ 暂停</button>
+  <button class="btn btn-stop" id="btnStop" onclick="stopRecording()" disabled>⏹ 停止</button>
+  <button class="btn btn-screenshot" onclick="takeScreenshot()">📸 截图</button>
+</div>
+
+<div class="preview-area" id="previewArea">
+  <video id="preview" autoplay muted playsinline></video>
+  <div class="placeholder" id="placeholder">录制预览区域</div>
+</div>
+
+<div class="recordings" id="recordings">
+  <h3>📁 录制记录</h3>
+  <div id="recList"></div>
+</div>
+
+<script>
+let mediaRecorder = null;
+let recordedChunks = [];
+let stream = null;
+let timerInterval = null;
+let startTime = 0;
+let pausedDuration = 0;
+let pauseStart = 0;
+let isPaused = false;
+let recordings = [];
+
+const preview = document.getElementById('preview');
+const placeholder = document.getElementById('placeholder');
+
+function getQualityBits() {
+  const q = document.getElementById('quality').value;
+  if (q === 'high') return 8000000;
+  if (q === 'medium') return 4000000;
+  return 2000000;
+}
+
+function getMimeType() {
+  const fmt = document.getElementById('format').value;
+  if (fmt === 'mp4' && MediaRecorder.isTypeSupported('video/mp4')) return 'video/mp4';
+  if (MediaRecorder.isTypeSupported('video/webm;codecs=vp9,opus')) return 'video/webm;codecs=vp9,opus';
+  if (MediaRecorder.isTypeSupported('video/webm;codecs=vp8,opus')) return 'video/webm;codecs=vp8,opus';
+  return 'video/webm';
+}
+
+async function startRecording() {
+  try {
+    const audioMode = document.getElementById('audioMode').value;
+    const displayOptions = { video: { cursor: document.getElementById('showCursor').checked ? 'always' : 'never' }, audio: audioMode === 'system' || audioMode === 'both' };
+
+    stream = await navigator.mediaDevices.getDisplayMedia(displayOptions);
+
+    // Add mic if needed
+    if (audioMode === 'mic' || audioMode === 'both') {
+      try {
+        const micStream = await navigator.mediaDevices.getUserMedia({ audio: true });
+        const audioCtx = new AudioContext();
+        const dest = audioCtx.createMediaStreamDestination();
+        // Mix system audio (if any)
+        for (const track of stream.getAudioTracks()) {
+          audioCtx.createMediaStreamSource(new MediaStream([track])).connect(dest);
+        }
+        // Mix mic
+        audioCtx.createMediaStreamSource(micStream).connect(dest);
+        // Replace audio tracks
+        for (const track of stream.getAudioTracks()) stream.removeTrack(track);
+        for (const track of dest.stream.getAudioTracks()) stream.addTrack(track);
+      } catch (e) {
+        console.warn('Mic access denied:', e);
+      }
+    }
+
+    // Show preview
+    preview.srcObject = stream;
+    preview.style.display = 'block';
+    placeholder.style.display = 'none';
+
+    // Start recording
+    const mimeType = getMimeType();
+    recordedChunks = [];
+    mediaRecorder = new MediaRecorder(stream, { mimeType, videoBitsPerSecond: getQualityBits() });
+
+    mediaRecorder.ondataavailable = e => { if (e.data.size > 0) recordedChunks.push(e.data); };
+    mediaRecorder.onstop = onRecordingStop;
+    mediaRecorder.start(100);
+
+    // Handle stream end (user clicks "Stop sharing")
+    stream.getVideoTracks()[0].onended = () => stopRecording();
+
+    // UI
+    document.getElementById('btnRecord').disabled = true;
+    document.getElementById('btnRecord').classList.add('recording');
+    document.getElementById('btnRecord').innerHTML = '🔴 录制中...';
+    document.getElementById('btnPause').disabled = false;
+    document.getElementById('btnStop').disabled = false;
+    document.getElementById('status').textContent = '正在录制...';
+
+    // Timer
+    startTime = Date.now();
+    pausedDuration = 0;
+    isPaused = false;
+    document.getElementById('timer').classList.add('active');
+    timerInterval = setInterval(updateTimer, 100);
+
+  } catch (err) {
+    console.error('Recording failed:', err);
+    document.getElementById('status').textContent = '录制取消或失败: ' + err.message;
+  }
+}
+
+function togglePause() {
+  if (!mediaRecorder) return;
+  if (isPaused) {
+    mediaRecorder.resume();
+    isPaused = false;
+    pausedDuration += Date.now() - pauseStart;
+    document.getElementById('btnPause').innerHTML = '⏸ 暂停';
+    document.getElementById('status').textContent = '正在录制...';
+  } else {
+    mediaRecorder.pause();
+    isPaused = true;
+    pauseStart = Date.now();
+    document.getElementById('btnPause').innerHTML = '▶ 继续';
+    document.getElementById('status').textContent = '已暂停';
+  }
+}
+
+function stopRecording() {
+  if (!mediaRecorder || mediaRecorder.state === 'inactive') return;
+  mediaRecorder.stop();
+  if (stream) stream.getTracks().forEach(t => t.stop());
+  clearInterval(timerInterval);
+
+  document.getElementById('btnRecord').disabled = false;
+  document.getElementById('btnRecord').classList.remove('recording');
+  document.getElementById('btnRecord').innerHTML = '🔴 开始录制';
+  document.getElementById('btnPause').disabled = true;
+  document.getElementById('btnStop').disabled = true;
+  document.getElementById('timer').classList.remove('active');
+}
+
+function onRecordingStop() {
+  const mimeType = getMimeType();
+  const ext = mimeType.includes('mp4') ? 'mp4' : 'webm';
+  const blob = new Blob(recordedChunks, { type: mimeType });
+  const url = URL.createObjectURL(blob);
+  const duration = formatTime(Date.now() - startTime - pausedDuration);
+  const size = (blob.size / 1024 / 1024).toFixed(1) + ' MB';
+  const name = `录屏_${new Date().toLocaleString('zh-CN').replace(/[/:]/g,'-')}.${ext}`;
+
+  recordings.unshift({ url, name, duration, size, blob });
+  renderRecordings();
+
+  // Show in preview
+  preview.srcObject = null;
+  preview.src = url;
+  preview.muted = false;
+  preview.controls = true;
+  preview.style.display = 'block';
+  placeholder.style.display = 'none';
+
+  document.getElementById('status').textContent = `录制完成！${duration} | ${size}`;
+}
+
+function updateTimer() {
+  const elapsed = isPaused
+    ? pauseStart - startTime - pausedDuration
+    : Date.now() - startTime - pausedDuration;
+  document.getElementById('timer').textContent = formatTime(elapsed);
+}
+
+function formatTime(ms) {
+  const s = Math.floor(ms / 1000);
+  const m = Math.floor(s / 60);
+  const h = Math.floor(m / 60);
+  return `${String(h).padStart(2,'0')}:${String(m%60).padStart(2,'0')}:${String(s%60).padStart(2,'0')}`;
+}
+
+async function takeScreenshot() {
+  try {
+    const s = await navigator.mediaDevices.getDisplayMedia({ video: true });
+    const track = s.getVideoTracks()[0];
+    const imageCapture = new ImageCapture(track);
+    const bitmap = await imageCapture.grabFrame();
+    track.stop();
+
+    const c = document.createElement('canvas');
+    c.width = bitmap.width; c.height = bitmap.height;
+    c.getContext('2d').drawImage(bitmap, 0, 0);
+
+    c.toBlob(blob => {
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `截图_${new Date().toLocaleString('zh-CN').replace(/[/:]/g,'-')}.png`;
+      a.click();
+      URL.revokeObjectURL(url);
+      document.getElementById('status').textContent = '截图已保存！';
+    }, 'image/png');
+  } catch (e) {
+    document.getElementById('status').textContent = '截图取消';
+  }
+}
+
+function renderRecordings() {
+  const list = document.getElementById('recList');
+  if (recordings.length === 0) { list.innerHTML = '<p style="color:#555;font-size:13px">暂无录制</p>'; return; }
+  list.innerHTML = recordings.map((r, i) => `
+    <div class="rec-item">
+      <div class="info">🎬 ${r.name} <span>${r.duration}</span> <span>${r.size}</span></div>
+      <div class="rec-actions">
+        <button class="play-btn" onclick="playRec(${i})">▶ 播放</button>
+        <button class="dl-btn" onclick="downloadRec(${i})">⬇ 下载</button>
+        <button class="del-btn" onclick="deleteRec(${i})">✕</button>
+      </div>
+    </div>
+  `).join('');
+}
+
+function playRec(i) {
+  const r = recordings[i];
+  preview.srcObject = null;
+  preview.src = r.url;
+  preview.muted = false;
+  preview.controls = true;
+  preview.style.display = 'block';
+  placeholder.style.display = 'none';
+  preview.play();
+}
+
+function downloadRec(i) {
+  const r = recordings[i];
+  const a = document.createElement('a');
+  a.href = r.url;
+  a.download = r.name;
+  a.click();
+}
+
+function deleteRec(i) {
+  URL.revokeObjectURL(recordings[i].url);
+  recordings.splice(i, 1);
+  renderRecordings();
+}
+
+renderRecordings();
+</script>
+</body>
+</html>
